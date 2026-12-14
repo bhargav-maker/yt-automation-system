@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+secrets/
+*.db
+.pytest_cache/
+01_research_agent/bin/
+01_research_agent/data/
+01_research_agent/skills/*/
+04_voice_avatar_agent/skills/*/
+05_video_editor_agent/skills/*/
+!*/skills/SKILLS.md
