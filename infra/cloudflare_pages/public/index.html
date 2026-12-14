@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YT Automation Command Center</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0B0F19; color: #E2E8F0; margin: 0; padding: 24px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-top: 16px; }
+    .card { background: #111827; border: 1px solid #1E293B; border-radius: 10px; padding: 16px; }
+    h1, h2 { color: #38BDF8; margin-top: 0; }
+    a { color: #38BDF8; text-decoration: none; }
+    input, button { padding: 9px 12px; border-radius: 6px; border: 1px solid #334155; background: #0F172A; color: #F8FAFC; }
+    button { background: #0284C7; border-color: #0284C7; cursor: pointer; font-weight: 600; }
+    button.ok { background: #059669; border-color: #059669; }
+    button.no { background: #DC2626; border-color: #DC2626; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 8px; border-bottom: 1px solid #1E293B; text-align: left; }
+    .chatbox { background:#0F172A; border:1px solid #334155; border-radius:8px; padding:12px; height:170px; overflow:auto; white-space:pre-wrap; font-size:13px; margin-bottom:10px; }
+  </style>
+</head>
+<body>
+  <h1>📺 YT Automation Command Center (Cloudflare Pages)</h1>
+  <div class="card">
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <input id="backendUrl" type="url" value="https://bhargav1212-yt-automation-backend.hf.space" style="flex:1; min-width:260px;" />
+      <button onclick="connectBackend()">Connect</button>
+      <button class="ok" onclick="scanCompetitors()">Scan 18 Channels</button>
+    </div>
+    <p id="statusText" style="margin-top:8px; color:#94A3B8;"></p>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>🔴 Live Agent Video Stream</h2>
+      <p id="liveStep" style="color:#FDE047; font-weight:600;">Waiting...</p>
+      <img id="liveStream" style="width:100%; border-radius:8px; border:1px solid #334155; background:#000;" />
+      <pre id="liveLogs" style="font-size:12px; color:#94A3B8; max-height:140px; overflow:auto;"></pre>
+    </div>
+    <div class="card">
+      <h2>💬 Chat With Agent 1</h2>
+      <div id="chatLog" class="chatbox">Ask anything (e.g. "Hi sir", "Go to Vaibhav's channel and see newest video")...</div>
+      <div style="display:flex; gap:8px; margin-bottom:12px;">
+        <input id="chatInput" type="text" placeholder="Message Agent 1..." style="flex:1;" onkeydown="if(event.key==='Enter')sendChat()" />
+        <button onclick="sendChat()">Send</button>
+      </div>
+      <h2>📊 Playlist Chart &amp; Decision</h2>
+      <p id="topicSummary"></p>
+      <div style="display:flex; gap:8px; margin-bottom:10px;">
+        <button class="ok" onclick="decide('MAKE_IT')">✅ Make It</button>
+        <button class="no" onclick="decide('SKIPPED')">❌ Don't Make</button>
+        <button onclick="decide('WAIT_APPROVAL')">⏳ Wait</button>
+      </div>
+      <table><thead><tr><th>Title</th><th>Type</th><th>Views</th><th>Channel</th></tr></thead><tbody id="playlist"></tbody></table>
+    </div>
+  </div>
+
+  <script>
+    const defaultUrl = localStorage.getItem('hf_backend_url') || 'https://bhargav1212-yt-automation-backend.hf.space';
+    document.getElementById('backendUrl').value = defaultUrl;
+    function base() { return document.getElementById('backendUrl').value.trim().replace(/\/$/, ''); }
+
+    async function connectBackend() {
+      localStorage.setItem('hf_backend_url', base());
+      document.getElementById('liveStream').src = base() + '/api/stream.mjpg';
+      try {
+        const r = await fetch(base() + '/health');
+        document.getElementById('statusText').textContent = 'Connected: ' + JSON.stringify(await r.json());
+        refreshAll();
+      } catch (e) {
+        document.getElementById('statusText').textContent = 'Connection error: ' + e.message;
+      }
+    }
+
+    async function sendChat() {
+      const inp = document.getElementById('chatInput'); const msg = inp.value.trim(); if (!msg) return;
+      inp.value = ''; const log = document.getElementById('chatLog');
+      log.textContent += '\\n\\nYou: ' + msg + '\\nAgent 1: Thinking...';
+      log.scrollTop = log.scrollHeight;
+      const r = await fetch(base() + '/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({message:msg})});
+      const d = await r.json();
+      log.textContent = log.textContent.replace('Agent 1: Thinking...', 'Agent 1: ' + d.reply);
+      log.scrollTop = log.scrollHeight;
+      refreshAll();
+    }
+
+    async function refreshAll() {
+      try {
+        const l = await (await fetch(base() + '/api/live')).json();
+        document.getElementById('liveStep').textContent = l.current_step + (l.detail ? ' — ' + l.detail : '');
+        document.getElementById('liveLogs').textContent = (l.log || []).join('\\n');
+        const p = await (await fetch(base() + '/api/latest')).json();
+        document.getElementById('topicSummary').innerHTML = '<b>' + (p.topic || p.decision) + '</b> | ' + (p.user_decision || '') + ' | ' + (p.recommended_format || '-');
+        const tb = document.getElementById('playlist'); tb.innerHTML = '';
+        (p.videos || []).forEach(v => {
+          tb.innerHTML += `<tr><td><a href="${v.url}" target="_blank">${v.title}</a></td><td>${v.format_type}</td><td>${(v.views||0).toLocaleString()}</td><td>${v.channel}</td></tr>`;
+        });
+      } catch (_) {}
+    }
+
+    async function scanCompetitors() { await fetch(base() + '/api/scan', {method:'POST'}); refreshAll(); }
+    async function decide(decision) {
+      await fetch(base() + '/api/decision', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({decision})});
+      refreshAll();
+    }
+
+    connectBackend();
+    setInterval(refreshAll, 5000);
+  </script>
+</body>
+</html>
