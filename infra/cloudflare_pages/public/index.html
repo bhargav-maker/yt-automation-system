@@ -2,55 +2,108 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
   <title>YT Automation Command Center</title>
   <style>
-    body { font-family: system-ui, sans-serif; background: #0B0F19; color: #E2E8F0; margin: 0; padding: 24px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-top: 16px; }
-    .card { background: #111827; border: 1px solid #1E293B; border-radius: 10px; padding: 16px; }
-    h1, h2 { color: #38BDF8; margin-top: 0; }
-    a { color: #38BDF8; text-decoration: none; }
-    input, button { padding: 9px 12px; border-radius: 6px; border: 1px solid #334155; background: #0F172A; color: #F8FAFC; }
-    button { background: #0284C7; border-color: #0284C7; cursor: pointer; font-weight: 600; }
-    button.ok { background: #059669; border-color: #059669; }
-    button.no { background: #DC2626; border-color: #DC2626; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { padding: 8px; border-bottom: 1px solid #1E293B; text-align: left; }
-    .chatbox { background:#0F172A; border:1px solid #334155; border-radius:8px; padding:12px; height:170px; overflow:auto; white-space:pre-wrap; font-size:13px; margin-bottom:10px; }
+    :root { --bg:#0B0F19; --card:#111827; --border:#1E293B; --accent:#38BDF8; --ok:#059669; --no:#DC2626; --warn:#D97706; --text:#E2E8F0; --muted:#94A3B8; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 16px; }
+    h1 { color: var(--accent); margin: 0 0 12px; font-size: clamp(20px, 4vw, 28px); }
+    h2 { color: var(--accent); margin: 0 0 10px; font-size: 18px; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    input, button { padding: 10px 14px; border-radius: 8px; border: 1px solid #334155; background: #0F172A; color: #F8FAFC; font-size: 14px; min-height: 42px; }
+    button { background: #0284C7; border-color: #0284C7; cursor: pointer; font-weight: 600; transition: transform 0.1s ease, opacity 0.15s ease; }
+    button:active { transform: scale(0.97); }
+    button.ok { background: var(--ok); border-color: var(--ok); }
+    button.no { background: var(--no); border-color: var(--no); }
+    button.wait { background: var(--warn); border-color: var(--warn); }
+    /* Interactive Flowchart */
+    .flow-wrap { display: flex; align-items: center; gap: 8px; overflow-x: auto; padding: 8px 2px 12px; -webkit-overflow-scrolling: touch; }
+    .node { min-width: 155px; background: #0F172A; border: 2px solid #334155; border-radius: 10px; padding: 10px 12px; cursor: pointer; flex-shrink: 0; transition: border-color 0.2s, box-shadow 0.2s; }
+    .node:hover { border-color: var(--accent); }
+    .node.active { border-color: #10B981; box-shadow: 0 0 14px rgba(16,185,129,0.28); }
+    .node.queued { border-color: #F59E0B; box-shadow: 0 0 12px rgba(245,158,11,0.22); }
+    .node-title { font-weight: 700; font-size: 13px; color: #F8FAFC; }
+    .node-badge { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 999px; margin: 5px 0; text-transform: uppercase; font-weight: 700; }
+    .badge-active { background: rgba(16,185,129,0.2); color: #34D399; }
+    .badge-queued { background: rgba(245,158,11,0.2); color: #FBBF24; }
+    .badge-idle { background: rgba(148,163,184,0.15); color: #94A3B8; }
+    .node-detail { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 140px; }
+    .arrow { font-size: 20px; color: var(--accent); font-weight: 700; flex-shrink: 0; }
+    .flow-inspector { background: #0F172A; border: 1px solid #334155; border-radius: 8px; padding: 10px 12px; font-size: 13px; color: #CBD5E1; margin-top: 6px; }
+    /* Topic Cards */
+    .topic-card { background: #0F172A; border: 1px solid #334155; border-radius: 10px; padding: 12px; margin-bottom: 10px; }
+    .topic-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+    .pill { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: #1E293B; color: #38BDF8; font-weight: 600; }
+    .chatbox { background: #0F172A; border: 1px solid #334155; border-radius: 8px; padding: 12px; height: 220px; overflow-y: auto; font-size: 14px; line-height: 1.45; margin-bottom: 10px; }
+    .msg { margin-bottom: 10px; white-space: pre-wrap; word-break: break-word; }
+    .msg-user { color: #FDE047; }
+    .msg-agent { color: #E2E8F0; }
+    .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 440px; }
+    th, td { padding: 8px; border-bottom: 1px solid var(--border); text-align: left; }
+    @media (max-width: 768px) {
+      body { padding: 10px; }
+      .grid { grid-template-columns: 1fr; }
+      .row input, .row button { width: 100%; }
+      .topic-actions button { flex: 1; min-width: 90px; }
+    }
   </style>
 </head>
 <body>
-  <h1>📺 YT Automation Command Center (Cloudflare Pages)</h1>
+  <h1>📺 YT Automation Command Center</h1>
+
   <div class="card">
-    <div style="display:flex; gap:8px; flex-wrap:wrap;">
-      <input id="backendUrl" type="url" value="https://bhargav1212-yt-automation-backend.hf.space" style="flex:1; min-width:260px;" />
+    <div class="row">
+      <input id="backendUrl" type="url" value="https://bhargav1212-yt-automation-backend.hf.space" style="flex:1; min-width:220px;" />
       <button onclick="connectBackend()">Connect</button>
-      <button class="ok" onclick="scanCompetitors()">Scan 18 Channels</button>
+      <button class="ok" onclick="scanCompetitors()">🔍 Scan 18 Channels</button>
     </div>
-    <p id="statusText" style="margin-top:8px; color:#94A3B8;"></p>
+    <p id="statusText" style="margin:8px 0 0; color:#94A3B8; font-size:13px;"></p>
+  </div>
+
+  <!-- Interactive 8-Agent Pipeline Flowchart -->
+  <div class="card">
+    <h2>⚡ Live Interactive 8-Agent Pipeline Flowchart</h2>
+    <div id="flowWrap" class="flow-wrap"></div>
+    <div id="flowInspector" class="flow-inspector">Tap any agent node above to inspect its live state &amp; handoffs.</div>
   </div>
 
   <div class="grid">
+    <!-- Live Screen -->
     <div class="card">
-      <h2>🔴 Live Agent Video Stream</h2>
-      <p id="liveStep" style="color:#FDE047; font-weight:600;">Waiting...</p>
-      <img id="liveStream" style="width:100%; border-radius:8px; border:1px solid #334155; background:#000;" />
-      <pre id="liveLogs" style="font-size:12px; color:#94A3B8; max-height:140px; overflow:auto;"></pre>
+      <h2>🔴 Live Agent Computer Screen</h2>
+      <p id="liveStep" style="color:#FDE047; font-weight:600; margin:0 0 8px;">Waiting...</p>
+      <img id="liveStream" alt="Agent 1 Live Stream" style="width:100%; min-height:200px; object-fit:contain; border-radius:8px; border:1px solid #334155; background:#020617;" />
+      <pre id="liveLogs" style="font-size:12px; color:#94A3B8; max-height:150px; overflow:auto; margin-top:10px;"></pre>
     </div>
+
+    <!-- Chat With Memory -->
     <div class="card">
-      <h2>💬 Chat With Agent 1</h2>
-      <div id="chatLog" class="chatbox">Ask anything (e.g. "Hi sir", "Go to Vaibhav's channel and see newest video")...</div>
-      <div style="display:flex; gap:8px; margin-bottom:12px;">
-        <input id="chatInput" type="text" placeholder="Message Agent 1..." style="flex:1;" onkeydown="if(event.key==='Enter')sendChat()" />
+      <h2>💬 Chat With Agent 1 (Memory &amp; Analytics)</h2>
+      <div id="chatLog" class="chatbox"></div>
+      <div class="row">
+        <input id="chatInput" type="text" placeholder="Ask in plain English (e.g. 'Hi sir', 'Compare topics', 'Vaibhav newest video')..." style="flex:1;" onkeydown="if(event.key==='Enter')sendChat()" />
         <button onclick="sendChat()">Send</button>
       </div>
-      <h2>📊 Playlist Chart &amp; Decision</h2>
-      <p id="topicSummary"></p>
-      <div style="display:flex; gap:8px; margin-bottom:10px;">
-        <button class="ok" onclick="decide('MAKE_IT')">✅ Make It</button>
-        <button class="no" onclick="decide('SKIPPED')">❌ Don't Make</button>
-        <button onclick="decide('WAIT_APPROVAL')">⏳ Wait</button>
-      </div>
+    </div>
+  </div>
+
+  <!-- Per-Topic Decision Cards -->
+  <div class="card">
+    <h2>🎯 Topics Queue (Per-Topic Accept / Reject / Wait)</h2>
+    <div id="topicsList"><p style="color:#94A3B8;">Loading topics...</p></div>
+  </div>
+
+  <!-- Playlist Chart -->
+  <div class="card">
+    <h2>📊 YouTube Playlist Chart (Latest Topic)</h2>
+    <p id="topicSummary" style="color:#CBD5E1;"></p>
+    <div class="table-wrap">
       <table><thead><tr><th>Title</th><th>Type</th><th>Views</th><th>Channel</th></tr></thead><tbody id="playlist"></tbody></table>
     </div>
   </div>
@@ -58,11 +111,45 @@
   <script>
     const defaultUrl = localStorage.getItem('hf_backend_url') || 'https://bhargav1212-yt-automation-backend.hf.space';
     document.getElementById('backendUrl').value = defaultUrl;
+    let selectedNodeId = 1;
+    let lastStreamOk = 0;
     function base() { return document.getElementById('backendUrl').value.trim().replace(/\/$/, ''); }
+
+    function renderMd(text) {
+      return (text || '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank">$1</a>')
+        .replace(/\*([^*]+)\*/g, '<b>$1</b>');
+    }
+
+    function appendMsg(who, text, cls) {
+      const box = document.getElementById('chatLog');
+      const div = document.createElement('div');
+      div.className = 'msg ' + cls;
+      div.innerHTML = '<b>' + who + ':</b> ' + renderMd(text);
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+      return div;
+    }
+
+    appendMsg('Agent 1', 'Ready sir! Ask anything in plain English or approve a topic below to hand it off to Agent 2.', 'msg-agent');
+
+    function startLiveScreen() {
+      const img = document.getElementById('liveStream');
+      img.onload = () => { lastStreamOk = Date.now(); };
+      img.onerror = () => { img.src = base() + '/api/screen.png?t=' + Date.now(); };
+      img.src = base() + '/api/stream.mjpg';
+      // Fallback snapshot refresh if MJPEG stalls on mobile Safari/proxies
+      setInterval(() => {
+        if (Date.now() - lastStreamOk > 4500) {
+          img.src = base() + '/api/screen.png?t=' + Date.now();
+        }
+      }, 2500);
+    }
 
     async function connectBackend() {
       localStorage.setItem('hf_backend_url', base());
-      document.getElementById('liveStream').src = base() + '/api/stream.mjpg';
+      startLiveScreen();
       try {
         const r = await fetch(base() + '/health');
         document.getElementById('statusText').textContent = 'Connected: ' + JSON.stringify(await r.json());
@@ -73,34 +160,111 @@
     }
 
     async function sendChat() {
-      const inp = document.getElementById('chatInput'); const msg = inp.value.trim(); if (!msg) return;
-      inp.value = ''; const log = document.getElementById('chatLog');
-      log.textContent += '\\n\\nYou: ' + msg + '\\nAgent 1: Thinking...';
-      log.scrollTop = log.scrollHeight;
-      const r = await fetch(base() + '/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({message:msg})});
-      const d = await r.json();
-      log.textContent = log.textContent.replace('Agent 1: Thinking...', 'Agent 1: ' + d.reply);
-      log.scrollTop = log.scrollHeight;
+      const inp = document.getElementById('chatInput');
+      const msg = inp.value.trim();
+      if (!msg) return;
+      inp.value = '';
+      appendMsg('You', msg, 'msg-user');
+      const pending = appendMsg('Agent 1', 'Thinking...', 'msg-agent');
+      try {
+        const r = await fetch(base() + '/api/chat', {
+          method: 'POST', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({message: msg})
+        });
+        const d = await r.json();
+        pending.innerHTML = '<b>Agent 1:</b> ' + renderMd(d.reply || 'Done.');
+      } catch (e) {
+        pending.innerHTML = '<b>Agent 1:</b> Connection error: ' + e.message;
+      }
       refreshAll();
+    }
+
+    function renderPipeline(pipe) {
+      const wrap = document.getElementById('flowWrap');
+      const nodes = pipe.nodes || [];
+      wrap.innerHTML = '';
+      nodes.forEach((n, idx) => {
+        const cls = n.status === 'active' ? 'active' : (n.status === 'queued' ? 'queued' : '');
+        const bCls = n.status === 'active' ? 'badge-active' : (n.status === 'queued' ? 'badge-queued' : 'badge-idle');
+        const el = document.createElement('div');
+        el.className = 'node ' + cls;
+        el.innerHTML = `<div class="node-title">${n.name}</div><span class="node-badge ${bCls}">${n.status}</span><div class="node-detail">${n.detail}</div>`;
+        el.onclick = () => {
+          selectedNodeId = n.id;
+          const handoffTxt = (pipe.handoffs || []).length
+            ? ' | Latest Handoff: <b>' + pipe.handoffs[0].topic + '</b> → ' + pipe.handoffs[0].to_agent
+            : '';
+          document.getElementById('flowInspector').innerHTML = `<b>${n.name}</b> [${n.status.toUpperCase()}]: ${n.detail}${handoffTxt}`;
+        };
+        wrap.appendChild(el);
+        if (idx < nodes.length - 1) {
+          const arr = document.createElement('div');
+          arr.className = 'arrow';
+          arr.textContent = (n.id === 2) ? '⇄' : '→';
+          wrap.appendChild(arr);
+        }
+      });
+    }
+
+    function renderTopics(topics) {
+      const box = document.getElementById('topicsList');
+      if (!topics.length) {
+        box.innerHTML = '<p style="color:#94A3B8;">No topics yet. Click "Scan 18 Channels" or ask Agent 1 in chat.</p>';
+        return;
+      }
+      box.innerHTML = topics.map(t => `
+        <div class="topic-card">
+          <div class="topic-header">
+            <div>
+              <b>${t.topic || 'Pending Topic'}</b> <span class="pill">${t.topic_id}</span>
+              <div style="font-size:12px; color:#94A3B8; margin-top:4px;">
+                Format: <b>${t.recommended_format}</b> · Status: <b>${t.user_decision}</b> · Stage: <b>${t.handoff_stage}</b>
+              </div>
+              <div style="font-size:12px; color:#CBD5E1; margin-top:4px;">${t.reason || ''}</div>
+            </div>
+          </div>
+          <div class="row topic-actions" style="margin-top:10px;">
+            <button class="ok" onclick="decide('MAKE_IT', '${t.topic_id}')">✅ Make It (Send to Agent 2)</button>
+            <button class="no" onclick="decide('SKIPPED', '${t.topic_id}')">❌ Don't Make</button>
+            <button class="wait" onclick="decide('WAIT_APPROVAL', '${t.topic_id}')">⏳ Wait</button>
+          </div>
+        </div>
+      `).join('');
     }
 
     async function refreshAll() {
       try {
-        const l = await (await fetch(base() + '/api/live')).json();
-        document.getElementById('liveStep').textContent = l.current_step + (l.detail ? ' — ' + l.detail : '');
-        document.getElementById('liveLogs').textContent = (l.log || []).join('\\n');
-        const p = await (await fetch(base() + '/api/latest')).json();
-        document.getElementById('topicSummary').innerHTML = '<b>' + (p.topic || p.decision) + '</b> | ' + (p.user_decision || '') + ' | ' + (p.recommended_format || '-');
-        const tb = document.getElementById('playlist'); tb.innerHTML = '';
-        (p.videos || []).forEach(v => {
-          tb.innerHTML += `<tr><td><a href="${v.url}" target="_blank">${v.title}</a></td><td>${v.format_type}</td><td>${(v.views||0).toLocaleString()}</td><td>${v.channel}</td></tr>`;
-        });
+        const [liveR, latestR, topicsR, pipeR] = await Promise.all([
+          fetch(base() + '/api/live'),
+          fetch(base() + '/api/latest'),
+          fetch(base() + '/api/topics'),
+          fetch(base() + '/api/pipeline')
+        ]);
+        const l = await liveR.json();
+        document.getElementById('liveStep').textContent = (l.current_step || 'Idle') + (l.detail ? ' — ' + l.detail : '');
+        document.getElementById('liveLogs').textContent = (l.log || []).join('\n');
+
+        const p = await latestR.json();
+        document.getElementById('topicSummary').innerHTML = '<b>' + (p.topic || p.decision || 'WAIT') + '</b> | ' + (p.user_decision || '') + ' | ' + (p.recommended_format || '-');
+        const tb = document.getElementById('playlist');
+        tb.innerHTML = (p.videos || []).map(v =>
+          `<tr><td><a href="${v.url}" target="_blank">${v.title}</a></td><td>${v.format_type}</td><td>${(v.views||0).toLocaleString()}</td><td>${v.channel}</td></tr>`
+        ).join('');
+
+        const td = await topicsR.json();
+        renderTopics(td.topics || []);
+
+        const pd = await pipeR.json();
+        renderPipeline(pd);
       } catch (_) {}
     }
 
     async function scanCompetitors() { await fetch(base() + '/api/scan', {method:'POST'}); refreshAll(); }
-    async function decide(decision) {
-      await fetch(base() + '/api/decision', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({decision})});
+    async function decide(decision, topic_id) {
+      await fetch(base() + '/api/decision', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({decision, topic_id})
+      });
       refreshAll();
     }
 
