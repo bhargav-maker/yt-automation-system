@@ -98,6 +98,8 @@ class ResearchAgent:
         self.settings.data_dir.mkdir(parents=True, exist_ok=True)
         self.history_file = self.settings.data_dir / "history.json"
         self.latest_file = self.settings.data_dir / "latest_research.json"
+        self.topics_file = self.settings.data_dir / "topics.json"
+        self.handoffs_file = self.settings.data_dir / "handoffs.json"
 
     def _load_history(self) -> list[str]:
         if self.history_file.exists():
@@ -124,13 +126,117 @@ class ResearchAgent:
                 return True
         return False
 
-    def set_user_decision(self, decision: UserDecisionState) -> ResearchPackage | None:
-        if not self.latest_file.exists():
+    def list_topics(self) -> list[ResearchPackage]:
+        items: list[ResearchPackage] = []
+        if self.topics_file.exists():
+            try:
+                raw = json.loads(self.topics_file.read_text(encoding="utf-8"))
+                items = [ResearchPackage.model_validate(x) for x in raw]
+            except Exception:  # noqa: BLE001
+                items = []
+        if not items and self.latest_file.exists():
+            try:
+                pkg = ResearchPackage.model_validate_json(self.latest_file.read_text(encoding="utf-8"))
+                if pkg.decision == ResearchDecision.TRIGGER:
+                    items = [pkg]
+            except Exception:  # noqa: BLE001
+                pass
+        return items
+
+    def _save_topics_list(self, items: list[ResearchPackage]) -> None:
+        self.topics_file.write_text(
+            json.dumps([x.model_dump() for x in items[:25]], indent=2),
+            encoding="utf-8",
+        )
+
+    def _upsert_topic(self, pkg: ResearchPackage) -> None:
+        items = [x for x in self.list_topics() if x.topic_id != pkg.topic_id]
+        items.insert(0, pkg)
+        self._save_topics_list(items)
+
+    def get_topic(self, topic_id: str) -> ResearchPackage | None:
+        for item in self.list_topics():
+            if item.topic_id == topic_id:
+                return item
+        return None
+
+    def _record_handoff(self, pkg: ResearchPackage) -> None:
+        handoffs: list[dict] = []
+        if self.handoffs_file.exists():
+            try:
+                handoffs = json.loads(self.handoffs_file.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                handoffs = []
+        handoffs = [h for h in handoffs if h.get("topic_id") != pkg.topic_id]
+        handoffs.insert(
+            0,
+            {
+                "topic_id": pkg.topic_id,
+                "topic": pkg.topic,
+                "format": pkg.recommended_format,
+                "from_agent": "01_research_agent",
+                "to_agent": "02_competitor_script_agent",
+                "status": "QUEUED_IN_AGENT_2",
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+        self.handoffs_file.write_text(json.dumps(handoffs[:25], indent=2), encoding="utf-8")
+
+    def get_pipeline_state(self) -> dict:
+        handoffs: list[dict] = []
+        if self.handoffs_file.exists():
+            try:
+                handoffs = json.loads(self.handoffs_file.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                handoffs = []
+        active_handoff = handoffs[0] if handoffs else None
+        topics = self.list_topics()
+        pending_count = sum(1 for t in topics if t.user_decision == UserDecisionState.PENDING_USER_DECISION)
+        approved_count = sum(1 for t in topics if t.user_decision == UserDecisionState.MAKE_IT)
+        nodes = [
+            {"id": 1, "name": "Agent 1: Research", "status": "active", "detail": f"{len(topics)} topics ({pending_count} pending)"},
+            {"id": 2, "name": "Agent 2: Script & Hooks", "status": "active" if active_handoff else "idle", "detail": active_handoff["topic"] if active_handoff else "Waiting for approved topic"},
+            {"id": 3, "name": "Agent 3: Viral Hooks & Skills", "status": "queued" if active_handoff else "idle", "detail": "Runs alongside Agent 2" if active_handoff else "Standby"},
+            {"id": 4, "name": "Agent 4: Voice & Avatar", "status": "idle", "detail": "Waits for Agent 2 + Agent 3"},
+            {"id": 5, "name": "Agent 5: Video Editor", "status": "idle", "detail": "FFmpeg + Motion Graphics"},
+            {"id": 6, "name": "Agent 6: SEO & Thumbnails", "status": "idle", "detail": "Titles, Tags & A/B Thumbs"},
+            {"id": 7, "name": "Agent 7: Analytics & Trends", "status": "idle", "detail": "Post-publish feedback"},
+            {"id": 8, "name": "Agent 8: Orchestrator & Publish", "status": "idle", "detail": "Final approval & upload"},
+        ]
+        return {"nodes": nodes, "handoffs": handoffs[:10], "approved_count": approved_count, "pending_count": pending_count}
+
+    def set_user_decision(
+        self, decision: UserDecisionState, topic_id: str | None = None
+    ) -> ResearchPackage | None:
+        pkg = self.get_topic(topic_id) if topic_id else None
+        if pkg is None and self.latest_file.exists():
+            latest = ResearchPackage.model_validate_json(self.latest_file.read_text(encoding="utf-8"))
+            if not topic_id or latest.topic_id == topic_id:
+                pkg = latest
+        if pkg is None:
             return None
-        pkg = ResearchPackage.model_validate_json(self.latest_file.read_text(encoding="utf-8"))
         pkg.user_decision = decision
-        self.latest_file.write_text(pkg.model_dump_json(indent=2), encoding="utf-8")
-        log_activity("User decision recorded", decision.value)
+        if decision == UserDecisionState.MAKE_IT:
+            pkg.handoff_stage = "agent_2_script"
+            self._record_handoff(pkg)
+            log_activity("Handed off to Agent 2 (Script)", pkg.topic)
+        elif decision == UserDecisionState.SKIPPED:
+            pkg.handoff_stage = "skipped"
+            log_activity("Topic skipped by user", pkg.topic)
+        else:
+            pkg.handoff_stage = "waiting"
+            log_activity("Topic set to WAIT", pkg.topic)
+
+        self._upsert_topic(pkg)
+        if self.latest_file.exists():
+            try:
+                cur_latest = ResearchPackage.model_validate_json(self.latest_file.read_text(encoding="utf-8"))
+                if cur_latest.topic_id == pkg.topic_id or not topic_id:
+                    self.latest_file.write_text(pkg.model_dump_json(indent=2), encoding="utf-8")
+            except Exception:  # noqa: BLE001
+                self.latest_file.write_text(pkg.model_dump_json(indent=2), encoding="utf-8")
+        else:
+            self.latest_file.write_text(pkg.model_dump_json(indent=2), encoding="utf-8")
         return pkg
 
     def _decide_format(self, topic: str, videos: list[DiscoveredVideo]) -> RecommendedFormat:
@@ -191,6 +297,7 @@ class ResearchAgent:
             or [f"Produce as '{rec_fmt}' format with real repo/tool demo."],
         )
         self._save_history(topic)
+        self._upsert_topic(pkg)
         self.latest_file.write_text(pkg.model_dump_json(indent=2), encoding="utf-8")
         log_activity("Research completed", f"TRIGGER: {topic} ({len(videos)} videos)")
         return pkg

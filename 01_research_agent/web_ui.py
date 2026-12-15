@@ -31,6 +31,7 @@ class ChatReq(BaseModel):
 
 class DecisionReq(BaseModel):
     decision: UserDecisionState
+    topic_id: str | None = None
 
 
 @app.get("/health")
@@ -92,9 +93,19 @@ def run_manual(req: ManualTopicReq):
     return agent.run_manual_topic(req.topic).model_dump()
 
 
+@app.get("/api/topics")
+def get_topics():
+    return {"topics": [t.model_dump() for t in agent.list_topics()]}
+
+
+@app.get("/api/pipeline")
+def get_pipeline():
+    return agent.get_pipeline_state()
+
+
 @app.post("/api/decision")
 def set_decision(req: DecisionReq):
-    pkg = agent.set_user_decision(req.decision)
+    pkg = agent.set_user_decision(req.decision, topic_id=req.topic_id)
     return pkg.model_dump() if pkg else {"detail": "No package"}
 
 

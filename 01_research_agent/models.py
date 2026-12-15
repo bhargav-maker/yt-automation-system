@@ -1,7 +1,9 @@
 """Typed data contracts for 01_research_agent."""
 
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Literal
+from uuid import uuid4
 from pydantic import BaseModel, Field
 
 
@@ -40,6 +42,9 @@ class SourceItem(BaseModel):
 
 
 class ResearchPackage(BaseModel):
+    topic_id: str = Field(default_factory=lambda: uuid4().hex[:10])
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    handoff_stage: str = "agent_1_research"
     decision: ResearchDecision
     user_decision: UserDecisionState = UserDecisionState.PENDING_USER_DECISION
     topic: str = ""

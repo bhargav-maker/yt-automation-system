@@ -1,6 +1,7 @@
 """Telegram Bot with Voice Transcription (faster-whisper), Strict Greeting Guard, Channel Lookup & Make/Skip/Wait."""
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 import re
@@ -108,13 +109,14 @@ def _persist_chat_id(chat_id: str) -> None:
         set_key(str(env_path), "TELEGRAM_CHAT_ID", str(chat_id))
 
 
-def _menu_keyboard() -> InlineKeyboardMarkup:
+def _menu_keyboard(topic_id: str = "") -> InlineKeyboardMarkup:
+    suf = f":{topic_id}" if topic_id else ""
     return InlineKeyboardMarkup(
         [
             [
-                InlineKeyboardButton("✅ Make It", callback_data="make_it"),
-                InlineKeyboardButton("❌ Don't Make", callback_data="skip_it"),
-                InlineKeyboardButton("⏳ Wait", callback_data="wait_it"),
+                InlineKeyboardButton("✅ Make It", callback_data=f"make_it{suf}"),
+                InlineKeyboardButton("❌ Don't Make", callback_data=f"skip_it{suf}"),
+                InlineKeyboardButton("⏳ Wait", callback_data=f"wait_it{suf}"),
             ],
             [
                 InlineKeyboardButton("🔍 Scan Competitors", callback_data="scan"),
@@ -213,24 +215,125 @@ def classify_user_intent(
     return {"intent": "CHAT", "channel_handle": "", "topic": "", "reply": f"Got it sir! {latest_summary}"}
 
 
-def process_user_message(text: str, agent: ResearchAgent) -> tuple[str, dict[str, Any]]:
-    """Shared conversational handler used by BOTH Telegram Bot and Website Chat Box."""
+def _load_chat_memory(agent: ResearchAgent) -> list[dict[str, str]]:
+    mem_file = agent.settings.data_dir / "chat_memory.json"
+    if mem_file.exists():
+        try:
+            return json.loads(mem_file.read_text(encoding="utf-8"))[-16:]
+        except Exception:  # noqa: BLE001
+            pass
+    return []
+
+
+def _append_chat_memory(agent: ResearchAgent, role: str, content: str) -> None:
+    mem_file = agent.settings.data_dir / "chat_memory.json"
+    hist = _load_chat_memory(agent)
+    hist.append({"role": role, "content": content[:800]})
+    mem_file.write_text(json.dumps(hist[-16:], indent=2), encoding="utf-8")
+
+
+def _record_tg_msg_topic(agent: ResearchAgent, message_id: int, topic_id: str) -> None:
+    if not topic_id:
+        return
+    f = agent.settings.data_dir / "tg_msg_topics.json"
+    data = {}
+    if f.exists():
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            data = {}
+    data[str(message_id)] = topic_id
+    # keep latest 100 message mappings
+    keys = list(data.keys())[-100:]
+    f.write_text(json.dumps({k: data[k] for k in keys}, indent=2), encoding="utf-8")
+
+
+def _lookup_tg_msg_topic(agent: ResearchAgent, reply_msg_id: int | None) -> str | None:
+    if not reply_msg_id:
+        return None
+    f = agent.settings.data_dir / "tg_msg_topics.json"
+    if f.exists():
+        try:
+            return json.loads(f.read_text(encoding="utf-8")).get(str(reply_msg_id))
+        except Exception:  # noqa: BLE001
+            pass
+    return None
+
+
+def _conversational_reply(user_text: str, agent: ResearchAgent, summary: str, fallback: str = "") -> str:
+    hist = _load_chat_memory(agent)
+    topics = agent.list_topics()[:5]
+    topics_ctx = "\n".join(
+        f"- [{t.topic_id}] {t.topic} ({t.recommended_format}, {t.user_decision.value}, stage={t.handoff_stage})"
+        for t in topics
+    ) or "None yet."
+    hist_ctx = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in hist[-8:]) or "(new chat)"
+    sys_prompt = (
+        "You are Agent 1 (YouTube Research & Strategy Partner) talking to Bhargav ('sir'). "
+        "You monitor 18 tech/AI/coding channels, analyze trends, and hand off approved topics to Agent 2 (Scripting). "
+        "Be natural, thoughtful, analytical, and concise in plain English. Remember prior turns and topics."
+    )
+    prompt = (
+        f"Current Status: {summary}\nRecent Topics:\n{topics_ctx}\n"
+        f"Conversation Memory:\n{hist_ctx}\n\nUser now says: {user_text}\nReply helpfully:"
+    )
+    ans = _default_llm_fn(agent.settings, prompt, sys_prompt).strip()
+    if ans and "llm error" not in ans.lower() and not ans.startswith("{"):
+        return ans
+    return fallback or f"Hi sir! {summary}"
+
+
+def process_user_message(
+    text: str, agent: ResearchAgent, topic_id: str | None = None
+) -> tuple[str, dict[str, Any]]:
+    """Shared conversational handler with memory + per-topic decision support."""
     st = get_live_status()
     if agent.latest_file.exists():
         pkg = ResearchPackage.model_validate_json(agent.latest_file.read_text(encoding="utf-8"))
         summary = (
-            f"Latest topic: '{pkg.topic}' ({len(pkg.videos)} videos, decision={pkg.user_decision.value})."
+            f"Latest topic: '{pkg.topic}' [{pkg.topic_id}] ({len(pkg.videos)} videos, decision={pkg.user_decision.value})."
             if pkg.decision == ResearchDecision.TRIGGER
             else f"Status is WAIT ({pkg.reason})."
         )
     else:
         summary = f"Current step: {st.get('current_step')}."
 
+    low = (text or "").strip().lower()
+    _append_chat_memory(agent, "user", text)
+
+    # Direct approval/rejection in natural chat (honors replied-to topic_id!)
+    if low in ("make it", "make", "approve", "yes make it", "do it", "proceed"):
+        updated = agent.set_user_decision(UserDecisionState.MAKE_IT, topic_id=topic_id)
+        reply = (
+            f"✅ Approved *{updated.topic}* (`{updated.topic_id}`) and handed off to **Agent 2 (Script & Hooks)**!"
+            if updated
+            else "No topic available to approve yet."
+        )
+        _append_chat_memory(agent, "assistant", reply)
+        return reply, {"intent": "DECISION", "topic_id": updated.topic_id if updated else ""}
+
+    if low in ("skip", "skip it", "dont make", "don't make", "reject", "no"):
+        updated = agent.set_user_decision(UserDecisionState.SKIPPED, topic_id=topic_id)
+        reply = f"❌ Skipped *{updated.topic}* (`{updated.topic_id}`)." if updated else "No topic available to skip."
+        _append_chat_memory(agent, "assistant", reply)
+        return reply, {"intent": "DECISION", "topic_id": updated.topic_id if updated else ""}
+
+    if low in ("wait", "wait approval", "hold"):
+        updated = agent.set_user_decision(UserDecisionState.WAIT_APPROVAL, topic_id=topic_id)
+        reply = f"⏳ Kept *{updated.topic}* (`{updated.topic_id}`) on Wait." if updated else "No topic on hold."
+        _append_chat_memory(agent, "assistant", reply)
+        return reply, {"intent": "DECISION", "topic_id": updated.topic_id if updated else ""}
+
     res = classify_user_intent(text, agent.settings, summary)
     intent = res.get("intent", "CHAT")
 
     if intent in ("STATUS_QUERY", "CHAT"):
-        return res.get("reply") or summary, {"intent": intent}
+        if _GREETING_RE.match(low) or len(low) <= 3:
+            reply = res.get("reply") or f"Hi sir! I am watching your 18 channels. {summary}"
+        else:
+            reply = _conversational_reply(text, agent, summary, fallback=res.get("reply") or summary)
+        _append_chat_memory(agent, "assistant", reply)
+        return reply, {"intent": intent}
 
     if intent == "CHECK_CHANNEL":
         handle = (res.get("channel_handle") or "").lstrip("@")
@@ -238,29 +341,43 @@ def process_user_message(text: str, agent: ResearchAgent) -> tuple[str, dict[str
         vids = scroll_channel_videos(handle, "videos", 5, capture_frame=False)
         combined = shorts + vids
         if not combined:
-            return f"Checked @{handle}, could not fetch recent videos right now.", {"intent": intent, "videos": []}
+            reply = f"Checked @{handle}, could not fetch recent videos right now."
+            _append_chat_memory(agent, "assistant", reply)
+            return reply, {"intent": intent, "videos": []}
         lines = [f"📺 *Newest from @{handle}:*"]
         for i, v in enumerate(combined[:6], start=1):
             vw = f"{v.views:,} views" if v.views else "Recent"
             lines.append(f"{i}. [{v.title}]({v.url}) — `{v.format_type}` · {vw}")
-        return "\n".join(lines), {"intent": intent, "videos": [v.model_dump() for v in combined[:6]]}
+        reply = "\n".join(lines)
+        _append_chat_memory(agent, "assistant", reply)
+        return reply, {"intent": intent, "videos": [v.model_dump() for v in combined[:6]]}
 
     if intent == "RUN_SCAN":
         pkg = agent.run_autonomous_scan()
-        return format_playlist_chart(pkg), {"intent": intent, "package": pkg.model_dump()}
+        reply = format_playlist_chart(pkg)
+        _append_chat_memory(agent, "assistant", reply)
+        return reply, {"intent": intent, "topic_id": pkg.topic_id, "package": pkg.model_dump()}
 
     if intent == "SHOW_PLAYLIST":
         if agent.latest_file.exists():
             pkg = ResearchPackage.model_validate_json(agent.latest_file.read_text(encoding="utf-8"))
-            return format_playlist_chart(pkg), {"intent": intent, "package": pkg.model_dump()}
-        return "No playlist yet—say 'scan competitors' or give me a tech topic!", {"intent": intent}
+            reply = format_playlist_chart(pkg)
+            _append_chat_memory(agent, "assistant", reply)
+            return reply, {"intent": intent, "topic_id": pkg.topic_id, "package": pkg.model_dump()}
+        reply = "No playlist yet—say 'scan competitors' or give me a tech topic!"
+        _append_chat_memory(agent, "assistant", reply)
+        return reply, {"intent": intent}
 
     if intent == "SHOW_SCREEN":
-        return f"📺 Live stream active. Current step: {st.get('current_step')}", {"intent": intent}
+        reply = f"📺 Live stream active. Current step: {st.get('current_step')}"
+        _append_chat_memory(agent, "assistant", reply)
+        return reply, {"intent": intent}
 
     topic = res.get("topic") or text
     pkg = agent.run_manual_topic(topic)
-    return format_playlist_chart(pkg), {"intent": intent, "package": pkg.model_dump()}
+    reply = format_playlist_chart(pkg)
+    _append_chat_memory(agent, "assistant", reply)
+    return reply, {"intent": intent, "topic_id": pkg.topic_id, "package": pkg.model_dump()}
 
 
 async def detect_chat_id_from_updates(bot_token: str) -> str:
@@ -286,13 +403,14 @@ async def send_alert(pkg: ResearchPackage) -> bool:
     from telegram import Bot
 
     bot = Bot(token=settings.telegram_bot_token)
-    await bot.send_message(
+    sent = await bot.send_message(
         chat_id=chat_id,
         text=format_playlist_chart(pkg),
         parse_mode="Markdown",
         disable_web_page_preview=True,
-        reply_markup=_menu_keyboard(),
+        reply_markup=_menu_keyboard(pkg.topic_id),
     )
+    _record_tg_msg_topic(ResearchAgent(settings=settings), sent.message_id, pkg.topic_id)
     return True
 
 
@@ -326,35 +444,65 @@ def run_telegram_bot() -> None:
         q = update.callback_query
         await q.answer()
         chat_id = q.message.chat_id
-        if q.data == "make_it":
-            pkg = agent.set_user_decision(UserDecisionState.MAKE_IT)
-            msg = f"✅ Approved '{pkg.topic}' for Scripting next!" if pkg else "No topic selected yet."
-            await q.message.reply_text(msg, reply_markup=_menu_keyboard())
-        elif q.data == "skip_it":
-            pkg = agent.set_user_decision(UserDecisionState.SKIPPED)
-            await q.message.reply_text(f"❌ Skipped '{pkg.topic if pkg else 'topic'}'.", reply_markup=_menu_keyboard())
-        elif q.data == "wait_it":
-            agent.set_user_decision(UserDecisionState.WAIT_APPROVAL)
-            await q.message.reply_text("⏳ Marked as Wait for Approval.", reply_markup=_menu_keyboard())
-        elif q.data == "scan":
+        action, _, topic_id = (q.data or "").partition(":")
+        target_id = topic_id or None
+        if action == "make_it":
+            pkg = agent.set_user_decision(UserDecisionState.MAKE_IT, topic_id=target_id)
+            msg = (
+                f"✅ Approved '{pkg.topic}' (`{pkg.topic_id}`) -> Handed off to **Agent 2 (Script & Hooks)**!"
+                if pkg
+                else "No topic selected yet."
+            )
+            await q.message.reply_text(msg, parse_mode="Markdown", reply_markup=_menu_keyboard(pkg.topic_id if pkg else ""))
+        elif action == "skip_it":
+            pkg = agent.set_user_decision(UserDecisionState.SKIPPED, topic_id=target_id)
+            await q.message.reply_text(
+                f"❌ Skipped '{pkg.topic if pkg else 'topic'}'.",
+                reply_markup=_menu_keyboard(pkg.topic_id if pkg else ""),
+            )
+        elif action == "wait_it":
+            pkg = agent.set_user_decision(UserDecisionState.WAIT_APPROVAL, topic_id=target_id)
+            await q.message.reply_text(
+                f"⏳ Marked '{pkg.topic if pkg else 'topic'}' as Wait for Approval.",
+                reply_markup=_menu_keyboard(pkg.topic_id if pkg else ""),
+            )
+        elif action == "scan":
             await q.message.reply_text("🔍 Scanning your 18 channels + YouTube (20-25 videos)...")
             pkg = await asyncio.to_thread(agent.run_autonomous_scan)
-            await q.message.reply_text(format_playlist_chart(pkg), parse_mode="Markdown", disable_web_page_preview=True, reply_markup=_menu_keyboard())
-        elif q.data == "playlist":
-            reply, _ = await asyncio.to_thread(process_user_message, "show playlist", agent)
-            await q.message.reply_text(reply, parse_mode="Markdown", disable_web_page_preview=True, reply_markup=_menu_keyboard())
-        elif q.data == "screen":
+            sent = await q.message.reply_text(
+                format_playlist_chart(pkg),
+                parse_mode="Markdown",
+                disable_web_page_preview=True,
+                reply_markup=_menu_keyboard(pkg.topic_id),
+            )
+            _record_tg_msg_topic(agent, sent.message_id, pkg.topic_id)
+        elif action == "playlist":
+            reply, meta = await asyncio.to_thread(process_user_message, "show playlist", agent)
+            tid = meta.get("topic_id", "")
+            sent = await q.message.reply_text(
+                reply, parse_mode="Markdown", disable_web_page_preview=True, reply_markup=_menu_keyboard(tid)
+            )
+            if tid:
+                _record_tg_msg_topic(agent, sent.message_id, tid)
+        elif action == "screen":
             await send_live_screen(chat_id, context)
 
     async def handle_natural_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if update.effective_chat:
             _persist_chat_id(str(update.effective_chat.id))
         txt = (update.message.text or "").strip()
-        reply, meta = await asyncio.to_thread(process_user_message, txt, agent)
+        reply_to_id = update.message.reply_to_message.message_id if update.message.reply_to_message else None
+        replied_topic_id = _lookup_tg_msg_topic(agent, reply_to_id)
+        reply, meta = await asyncio.to_thread(process_user_message, txt, agent, replied_topic_id)
         if meta.get("intent") == "SHOW_SCREEN":
             await send_live_screen(update.effective_chat.id, context)
         else:
-            await update.message.reply_text(reply, parse_mode="Markdown", disable_web_page_preview=True, reply_markup=_menu_keyboard())
+            tid = meta.get("topic_id", "")
+            sent = await update.message.reply_text(
+                reply, parse_mode="Markdown", disable_web_page_preview=True, reply_markup=_menu_keyboard(tid)
+            )
+            if tid:
+                _record_tg_msg_topic(agent, sent.message_id, tid)
 
     async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if update.effective_chat:
