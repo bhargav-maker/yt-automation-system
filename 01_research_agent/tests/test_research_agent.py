@@ -106,3 +106,36 @@ def test_process_user_message_greeting_and_web_api(tmp_path: Path, monkeypatch):
     r_screen = client.get("/api/screen.png")
     assert r_screen.status_code == 200
     assert r_screen.headers["content-type"].startswith("image/png")
+
+
+def test_per_topic_decision_handoff_and_memory(tmp_path: Path, monkeypatch):
+    web_mod = importlib.import_module("01_research_agent.web_ui")
+    from fastapi.testclient import TestClient
+
+    ag = _make_agent(tmp_path)
+    t1 = ag.run_manual_topic("AI Video Editing Agents")
+    t2 = ag.run_manual_topic("Python FastAPI Automation")
+    assert t1.topic_id != t2.topic_id
+
+    monkeypatch.setattr(web_mod, "agent", ag)
+    client = TestClient(web_mod.app)
+
+    # Approve Topic 1 specifically — Topic 2 must stay PENDING_USER_DECISION!
+    r_dec = client.post("/api/decision", json={"decision": "MAKE_IT", "topic_id": t1.topic_id})
+    assert r_dec.status_code == 200
+    assert r_dec.json()["topic_id"] == t1.topic_id
+    assert r_dec.json()["handoff_stage"] == "agent_2_script"
+
+    topics = client.get("/api/topics").json()["topics"]
+    by_id = {t["topic_id"]: t for t in topics}
+    assert by_id[t1.topic_id]["user_decision"] == "MAKE_IT"
+    assert by_id[t2.topic_id]["user_decision"] == "PENDING_USER_DECISION"
+
+    pipe = client.get("/api/pipeline").json()
+    assert pipe["nodes"][1]["status"] == "active"
+    assert pipe["handoffs"][0]["to_agent"] == "02_competitor_script_agent"
+
+    # Memory persistence check
+    notifier_mod.process_user_message("Hello Agent 1", ag)
+    mem = notifier_mod._load_chat_memory(ag)
+    assert any(m["content"] == "Hello Agent 1" for m in mem)
