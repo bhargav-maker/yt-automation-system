@@ -7,7 +7,7 @@ import threading
 import httpx
 import scrapetube
 from youtube_transcript_api import YouTubeTranscriptApi
-from ..broadcaster import SCREEN_FILE, log_activity
+from ..broadcaster import SCREEN_FILE, log_activity, mark_playwright_frame
 from ..models import DiscoveredVideo
 
 logger = logging.getLogger("research_agent.youtube")
@@ -102,9 +102,11 @@ def _capture_live_browser_frame(url: str) -> None:
                 page.wait_for_timeout(800)
                 SCREEN_FILE.parent.mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(SCREEN_FILE), animations="disabled", timeout=6000)
+                mark_playwright_frame()
                 page.mouse.wheel(0, 600)
                 page.wait_for_timeout(400)
                 page.screenshot(path=str(SCREEN_FILE), animations="disabled", timeout=6000)
+                mark_playwright_frame()
                 browser.close()
         except Exception:  # noqa: BLE001
             pass
